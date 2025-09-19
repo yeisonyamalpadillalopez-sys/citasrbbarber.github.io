@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>RB Barber — Reservas</title>
+<style>
+  :root{
+    --bg:#f6f6f6; --card:#fff; --muted:#8b8b8b; --accent:#111;
+  }
+  *{box-sizing:border-box}
+  body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial; background:var(--bg); color:var(--accent); margin:0}
+  .container{max-width:1100px;margin:28px auto;padding:20px}
+  header{display:flex;align-items:center;justify-content:space-between}
+  h1{margin:0;font-size:1.4rem}
+  .grid{display:grid;grid-template-columns:1fr 420px;gap:18px;margin-top:18px}
+  .card{background:var(--card);border-radius:12px;padding:16px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+  label{display:block;margin-bottom:6px;color:var(--muted);font-size:.9rem}
+  input,select,button{width:100%;padding:10px;border-radius:8px;border:1px solid #ddd;background:transparent}
+  .slots{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+  .slot{border:1px solid #e6e6e6;padding:10px;border-radius:8px;cursor:pointer;text-align:center;transition:transform .12s ease, box-shadow .12s ease, background .12s}
+  .slot:hover{transform:translateY(-4px)}
+  .slot.taken{background:#efefef;color:#777;cursor:not-allowed;opacity:.95}
+  .slot.selected{outline:2px solid #111}
+  .appointments-list{max-height:640px;overflow:auto}
+  .appt{padding:8px;border-bottom:1px dashed #eee}
+  .small{font-size:.85rem;color:var(--muted)}
+  .muted{color:var(--muted)}
+  .controls{display:flex;gap:8px}
+  .controls > *{flex:1}
+  .top-actions{display:flex;gap:8px;margin-bottom:10px}
+  .fade-in{animation:fadeIn .35s ease}
+  @keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  @media(max-width:980px){.grid{grid-template-columns:1fr} .slots{grid-template-columns:repeat(2,1fr)}}
+  .small-btn{padding:8px;border-radius:8px;border:1px solid #ddd;background:transparent;cursor:pointer}
+  .meta{font-size:.85rem;color:var(--muted);margin-top:8px}
+</style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>RB Barber — Reservas</h1>
+      <div class="small muted">Horario: Lun–Vie 09:00–22:00 · Sáb 09:00–18:00 · Dom/Fest 07:00–12:00</div>
+    </header>
+
+    <div class="grid">
+      <div>
+        <div class="card fade-in">
+          <label>Selecciona fecha</label>
+          <input type="date" id="date"/>
+
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <div style="flex:1">
+              <label>Selecciona barbero</label>
+              <select id="barber"></select>
+            </div>
+            <div style="width:170px">
+              <label>Tipo de corte</label>
+              <select id="haircut"></select>
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <label>Horarios disponibles</label>
+            <div id="slots" class="slots"></div>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <input id="name" placeholder="Tu nombre"/>
+            <input id="phone" placeholder="Teléfono"/>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <button id="bookBtn">Reservar</button>
+            <button id="refreshBtn" type="button">Actualizar</button>
+          </div>
+
+          <div class="meta">
+            <strong>Nota:</strong> Como este archivo es totalmente cliente (sin servidor), las reservas se guardan en el navegador (localStorage). Para sincronizar entre dispositivos necesitas una versión con servidor (puedo ayudarte a desplegarla).
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h3 style="margin:0 0 8px 0">Festivos (opcional)</h3>
+          <div style="display:flex;gap:8px">
+            <input id="holidayInput" type="date" />
+            <button id="addHoliday" class="small-btn">Añadir festivo</button>
+          </div>
+          <div id="holidayList" class="small muted" style="margin-top:8px"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card fade-in">
+          <h3 style="margin-top:0">Citas por barbero</h3>
+          <div class="top-actions">
+            <button id="downloadCsv" class="small-btn">Descargar CSV</button>
+            <button id="clearAll" class="small-btn">Borrar todas (limpiar)</button>
+          </div>
+          <div id="appointments" class="appointments-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* RB Barber — HTML-only booking system
+   - Persistencia: localStorage bajo la clave 'rbbarber_appointments' y 'rbbarber_holidays'
+   - Franjas de 30 minutos; horarios según día; bloquea casilla al reservar.
+*/
+
+const BARBERS = [
+  {id:1, name:'Ronald Rojano'},
+  {id:2, name:'Humberto Mercado'}
+];
+
+const HAIRCUTS = [
+  {id:'sencillo', name:'Corte sencillo', price:15000},
+  {id:'basico', name:'Corte básico', price:20000},
+  {id:'premium', name:'Corte Premium', price:30000},
+];
+
+const SLOT_MINUTES = 30;
+const DB_KEY = 'rbbarber_appointments_v1';
+const HOL_KEY = 'rbbarber_holidays_v1';
+
+// Horarios
+function workingHoursForDate(d){
+  // d: Date object
+  const ymd = ymdStr(d);
+  const holidays = loadHolidays();
+  if(holidays.includes(ymd)) return {start:7, end:12};
+  const wd = d.getDay(); // 0=Sun...6=Sat
+  // convert to Mon=1 style: but easier use switch
+  if(wd>=1 && wd<=5) return {start:9, end:22}; // Lun-Fri
+  if(wd===6) return {start:9, end:18}; // Sáb (6)
+  if(wd===0) return {start:7, end:12}; // Dom (0)
+  return {start:9, end:22};
+}
+
+// Helpers
+function ymdStr(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function timeStr(h,m){ return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0'); }
+
+function loadAppointments(){
+  try{ return JSON.parse(localStorage.getItem(DB_KEY) || '[]'); } catch(e){ return []; }
+}
+function saveAppointments(list){ localStorage.setItem(DB_KEY, JSON.stringify(list)); }
+function loadHolidays(){ try{ return JSON.parse(localStorage.getItem(HOL_KEY) || '[]'); }catch(e){return [];} }
+function saveHolidays(list){ localStorage.setItem(HOL_KEY, JSON.stringify(list)); }
+
+// UI elements
+const barberSelect = document.getElementById('barber');
+const haircutSelect = document.getElementById('haircut');
+const dateInput = document.getElementById('date');
+const slotsContainer = document.getElementById('slots');
+const appointmentsDiv = document.getElementById('appointments');
+const nameInput = document.getElementById('name');
+const phoneInput = document.getElementById('phone');
+const bookBtn = document.getElementById('bookBtn');
+const refreshBtn = document.getElementById('refreshBtn');
+const downloadCsvBtn = document.getElementById('downloadCsv');
+const clearAllBtn = document.getElementById('clearAll');
+const holidayInput = document.getElementById('holidayInput');
+const addHolidayBtn = document.getElementById('addHoliday');
+const holidayListDiv = document.getElementById('holidayList');
+
+let selectedSlot = null; // 'HH:MM'
+let selectedBarber = BARBERS[0].id;
+
+// Populate selects
+BARBERS.forEach(b => {
+  const o = document.createElement('option'); o.value = b.id; o.textContent = b.name; barberSelect.appendChild(o);
+});
+HAIRCUTS.forEach(h => {
+  const o = document.createElement('option'); o.value = h.id; o.textContent = `${h.name} — ${formatMoney(h.price)}`; haircutSelect.appendChild(o);
+});
+
+// default date today
+const today = new Date();
+dateInput.value = ymdStr(today);
+
+// events
+dateInput.addEventListener('change', loadSlots);
+barberSelect.addEventListener('change', ()=>{ selectedBarber = parseInt(barberSelect.value); loadSlots(); });
+refreshBtn.addEventListener('click', ()=>{ loadSlots(); renderAppointments(); renderHolidays(); });
+bookBtn.addEventListener('click', onBook);
+downloadCsvBtn.addEventListener('click', downloadCSV);
+clearAllBtn.addEventListener('click', ()=>{ if(confirm('Borrar todas las citas?')){ saveAppointments([]); loadSlots(); renderAppointments(); }});
+addHolidayBtn.addEventListener('click', addHoliday);
+
+// init
+loadSlots();
+renderAppointments();
+renderHolidays();
+
+// Generate slots
+function generateSlotsForDate(d){
+  const wh = workingHoursForDate(d);
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), wh.start, 0,0);
+  const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), wh.end, 0,0);
+  const slots = [];
+  let cur = new Date(start);
+  while(cur < end){
+    slots.push(timeStr(cur.getHours(), cur.getMinutes()));
+    cur = new Date(cur.getTime() + SLOT_MINUTES * 60000);
+  }
+  return slots;
+}
+
+function loadSlots(){
+  selectedSlot = null;
+  slotsContainer.innerHTML = '';
+  const d = new Date(dateInput.value + 'T00:00:00');
+  if(isNaN(d)) return;
+  const slots = generateSlotsForDate(d);
+  const appts = loadAppointments().filter(a => a.barber_id === selectedBarber && a.date === ymdStr(d));
+  const takenSet = new Set(appts.map(a => a.time));
+  if(slots.length === 0){
+    slotsContainer.innerHTML = '<div class="small muted">No hay horarios disponibles</div>'; return;
+  }
+  slots.forEach(s => {
+    const div = document.createElement('div');
+    div.className = 'slot' + (takenSet.has(s) ? ' taken' : '');
+    div.textContent = s;
+    if(!takenSet.has(s)){
+      div.addEventListener('click', ()=> {
+        document.querySelectorAll('.slot').forEach(x=>x.classList.remove('selected'));
+        div.classList.add('selected');
+        selectedSlot = s;
+      });
+    }
+    slotsContainer.appendChild(div);
+  });
+}
+
+// Booking
+function onBook(){
+  if(!selectedSlot){ alert('Selecciona una hora.'); return; }
+  const name = nameInput.value.trim();
+  const phone = phoneInput.value.trim();
+  if(!name){ alert('Ingresa tu nombre.'); return; }
+  // phone optional but you can require if needed
+  const haircutId = haircutSelect.value;
+  const haircut = HAIRCUTS.find(h=>h.id === haircutId);
+  const date = dateInput.value;
+  // double-check availability
+  const appts = loadAppointments();
+  const exists = appts.find(a => a.barber_id === selectedBarber && a.date === date && a.time === selectedSlot);
+  if(exists){ alert('Esa casilla ya fue tomada. Actualiza.'); loadSlots(); renderAppointments(); return; }
+  const newA = {
+    id: Date.now(),
+    barber_id: selectedBarber,
+    date: date,
+    time: selectedSlot,
+    name: name,
+    phone: phone,
+    haircut_id: haircut.id,
+    haircut_name: haircut.name,
+    price: haircut.price,
+    created_at: new Date().toISOString()
+  };
+  appts.push(newA);
+  saveAppointments(appts);
+  // update UI: slot bloqueada y lista actualizada
+  loadSlots();
+  renderAppointments();
+  // clear inputs
+  selectedSlot = null; document.querySelectorAll('.slot').forEach(x=>x.classList.remove('selected'));
+  nameInput.value=''; phoneInput.value='';
+  // small highlight
+  flashMessage('Reservado ✅');
+}
+
+function renderAppointments(){
+  const appts = loadAppointments();
+  appointmentsDiv.innerHTML = '';
+  BARBERS.forEach(b => {
+    const box = document.createElement('div');
+    box.innerHTML = `<h4 style="margin:8px 0">${b.name}</h4>`;
+    const list = document.createElement('div');
+    const items = appts.filter(a => a.barber_id === b.id).sort((x,y)=> (x.date+y.time).localeCompare(y.date+x.time));
+    if(items.length===0){
+      list.innerHTML = '<div class="small muted">Sin citas</div>';
+    } else {
+      items.forEach(it => {
+        const el = document.createElement('div'); el.className = 'appt';
+        el.innerHTML = `<strong>${it.date} ${it.time} · ${it.haircut_name} (${formatMoney(it.price)})</strong>
+                        <div class="small">${escapeHtml(it.name) || '---'} · ${escapeHtml(it.phone) || '---'}</div>
+                        <div class="small muted">Reservado: ${new Date(it.created_at).toLocaleString()}</div>`;
+        // add cancel button
+        const btn = document.createElement('button'); btn.textContent = 'Cancelar'; btn.className='small-btn';
+        btn.style.marginTop='6px'; btn.addEventListener('click', ()=>{ if(confirm('Cancelar esta cita?')){ cancelAppointment(it.id); }});
+        el.appendChild(btn);
+        list.appendChild(el);
+      });
+    }
+    box.appendChild(list);
+    appointmentsDiv.appendChild(box);
+  });
+}
+
+function cancelAppointment(id){
+  let appts = loadAppointments();
+  appts = appts.filter(a => a.id !== id);
+  saveAppointments(appts);
+  loadSlots(); renderAppointments();
+  flashMessage('Cita cancelada');
+}
+
+// CSV export
+function downloadCSV(){
+  const appts = loadAppointments();
+  if(appts.length===0){ alert('No hay citas para exportar.'); return; }
+  const rows = [['id','barber_id','barber_name','date','time','name','phone','haircut','price','created_at']];
+  appts.forEach(r=>{
+    const barberName = BARBERS.find(b=>b.id===r.barber_id)?.name || '';
+    rows.push([r.id, r.barber_id, barberName, r.date, r.time, r.name, r.phone, r.haircut_name, r.price, r.created_at]);
+  });
+  const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = `RBBarber_citas_${new Date().toISOString().slice(0,19).replace(/[:T]/g,'')}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// Holidays
+function addHoliday(){
+  const v = holidayInput.value;
+  if(!v){ alert('Selecciona una fecha'); return; }
+  const hol = loadHolidays();
+  if(hol.includes(v)){ alert('Ese festivo ya está agregado'); return; }
+  hol.push(v); saveHolidays(hol); renderHolidays(); loadSlots(); flashMessage('Festivo añadido');
+}
+function renderHolidays(){
+  const hol = loadHolidays();
+  if(hol.length===0){ holidayListDiv.innerHTML = '<em class="muted">Sin festivos registrados</em>'; return; }
+  holidayListDiv.innerHTML = hol.map(h=>`<div>${h} <button class="small-btn" data-date="${h}">Eliminar</button></div>`).join('');
+  holidayListDiv.querySelectorAll('button').forEach(b=>{
+    b.addEventListener('click', ()=>{ const d = b.dataset.date; if(confirm('Eliminar festivo ' + d + '?')){ let list = loadHolidays(); list = list.filter(x=>x!==d); saveHolidays(list); renderHolidays(); loadSlots(); }});
+  });
+}
+
+// Utils
+function formatMoney(n){ return n.toLocaleString('es-ES'); }
+function escapeHtml(s){ if(!s) return ''; return s.replace(/[&<>"']/g, function(m){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]; }); }
+function flashMessage(msg){
+  const el = document.createElement('div'); el.textContent = msg; el.style.position='fixed'; el.style.right='20px'; el.style.bottom='20px'; el.style.background='#111'; el.style.color='#fff'; el.style.padding='10px 14px'; el.style.borderRadius='8px'; el.style.boxShadow='0 6px 18px rgba(0,0,0,0.2)'; el.style.zIndex=9999;
+  document.body.appendChild(el); setTimeout(()=>{ el.style.transition='opacity .4s'; el.style.opacity=0; setTimeout(()=>el.remove(),450); },1300);
+}
+</script>
+</body>
+</html>
